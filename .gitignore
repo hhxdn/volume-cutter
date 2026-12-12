@@ -12,3 +12,6 @@ screenshots/
 *.log
 dist-arm64/
 dist-universal/
+
+# 本地打出的发布归档与大二进制：体积大、可重新生成
+release/
