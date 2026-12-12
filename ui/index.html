@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>音量剪辑器</title>
+<link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+<!-- ===== 顶栏 ===== -->
+<header class="topbar">
+  <div class="tb-left">
+    <span class="logo">✂</span>
+    <span class="appname">音量剪辑器</span>
+    <span class="tb-sep"></span>
+    <span class="proj" id="projName">未导入素材</span>
+  </div>
+  <div class="tb-right">
+    <button id="autoCut" class="tbtn" disabled>重新分析</button>
+    <button id="export" class="tbtn primary" disabled>导出</button>
+  </div>
+</header>
+
+<!-- ===== 主体：左素材 / 中预览 / 右属性 ===== -->
+<main class="stage">
+  <aside class="panel left">
+    <div class="panel-head">
+      <span>媒体</span>
+      <button id="pick" class="lnk">导入</button>
+    </div>
+    <div class="media-wrap">
+      <button id="importTile" class="import-tile">
+        <span class="plus">＋</span>
+        <span class="imp-t">导入视频</span>
+        <span class="imp-s">或把文件拖进窗口</span>
+      </button>
+      <div class="media-card" id="mediaCard" hidden>
+        <div class="mthumb" id="mthumb"></div>
+        <div class="mname" id="mname">--</div>
+        <div class="mmeta muted" id="mmeta">--</div>
+      </div>
+    </div>
+    <div class="panel-head sub">
+      <span>待删除片段 <b id="delCount">0</b></span>
+      <span class="muted mono" id="delSum"></span>
+    </div>
+    <ul class="seg-list" id="segList"></ul>
+  </aside>
+
+  <section class="center">
+    <div class="viewer">
+      <video id="video" playsinline preload="auto"></video>
+
+      <div class="welcome" id="welcome">
+        <div class="welcome-inner">
+          <div class="w-ico">🎬</div>
+          <h1>拖视频进来，或点左下「导入视频」</h1>
+          <p class="muted">自动找出安静片段删掉，切点两侧各留一小段，不会切得生硬</p>
+          <div class="w-act"><button id="welcomePick" class="tbtn primary big">选择视频文件</button></div>
+          <ol class="w-steps muted">
+            <li><b>1</b>导入后自动分析音量</li>
+            <li><b>2</b>时间轴上红色 = 会被删掉，双击救回</li>
+            <li><b>3</b>点右上角「导出」</li>
+          </ol>
+        </div>
+      </div>
+    </div>
+    <div class="viewer-bar">
+      <button id="playBtn" class="pbtn" title="播放/暂停（空格）">▶</button>
+      <span class="tc mono"><b id="curTime">00:00.000</b><i>/</i><span id="durTime">00:00.000</span></span>
+      <div class="spacer"></div>
+      <span class="hint" id="hint">导入视频后这里显示结果</span>
+    </div>
+  </section>
+
+  <aside class="panel right">
+    <div class="rtabs"><span class="rtab on">属性</span></div>
+    <div class="rbody">
+
+      <section class="rs" id="clipCard" hidden>
+        <div class="rs-head"><span>当前片段</span><span class="pill" id="clipKind">--</span></div>
+        <div class="clip-range mono" id="clipRange">--</div>
+        <div class="btn-row">
+          <button id="btnKeep" class="tbtn wide">保留这一段</button>
+          <button id="btnLoop" class="tbtn wide">循环试听</button>
+        </div>
+      </section>
+
+      <section class="rs">
+        <div class="rs-head">
+          <span>音量检测</span>
+          <div class="presets">
+            <button data-preset="light" class="chip">轻</button>
+            <button data-preset="normal" class="chip on">中</button>
+            <button data-preset="hard" class="chip">重</button>
+          </div>
+        </div>
+
+        <div class="row">
+          <label>小于人声</label>
+          <span class="unit"><input id="delta" type="number" min="3" max="60" value="20" step="1"><em>dB</em></span>
+        </div>
+        <input id="deltaRange" class="range" type="range" min="6" max="45" value="20" step="1">
+        <div class="tip-line" id="deltaExplain">比人声小 20 dB 以上就算安静</div>
+
+        <div class="row">
+          <label>至少静够</label>
+          <span class="unit"><input id="minSilence" type="number" min="80" max="5000" step="10" value="300"><em>ms</em></span>
+        </div>
+
+        <details class="more">
+          <summary>切点留白与更多</summary>
+          <div class="row"><label>切点前保留</label><span class="unit"><input id="preKeep" type="number" min="0" max="3000" step="10" value="200"><em>ms</em></span></div>
+          <div class="row"><label>切点后保留</label><span class="unit"><input id="postKeep" type="number" min="0" max="3000" step="10" value="250"><em>ms</em></span></div>
+          <div class="row"><label>最短切割</label><span class="unit"><input id="minCut" type="number" min="0" max="3000" step="10" value="150"><em>ms</em></span></div>
+          <div class="row"><label>最短保留</label><span class="unit"><input id="minKeep" type="number" min="0" max="3000" step="10" value="200"><em>ms</em></span></div>
+          <div class="row"><label>判定方式</label>
+            <select id="mode"><option value="relative">相对人声</option><option value="absolute">绝对分贝</option></select>
+          </div>
+          <div class="row" id="rowThr" hidden><label>绝对阈值</label><span class="unit"><input id="thr" type="number" min="-80" max="0" value="-35"><em>dBFS</em></span></div>
+        </details>
+
+        <div class="stats">
+          <div><span>原片</span><b class="mono" id="statTotal">--</b></div>
+          <div><span>成片</span><b class="mono ok" id="statKeep">--</b></div>
+          <div><span>删除</span><b class="mono bad" id="statDel">--</b></div>
+        </div>
+      </section>
+
+      <section class="rs">
+        <div class="rs-head"><span>导出</span></div>
+        <input id="outPath" class="txt" type="text" placeholder="默认：原文件名_已剪辑" spellcheck="false">
+        <div class="row2">
+          <label>编码
+            <select id="encoder"><option value="libx264">兼容优先</option><option value="videotoolbox">硬件加速</option></select>
+          </label>
+          <label>画质
+            <input id="crf" type="number" min="14" max="30" value="20">
+          </label>
+        </div>
+        <div class="progress" id="progressWrap" hidden>
+          <div class="bar"><i id="bar"></i></div>
+          <div class="prog-text mono" id="progText">0%</div>
+        </div>
+        <button id="cancelExp" class="tbtn wide" hidden>取消导出</button>
+        <div class="log mono" id="log"></div>
+        <button id="reveal" class="tbtn wide" hidden>在访达中显示</button>
+      </section>
+
+      <section class="rs help">
+        <div class="rs-head"><span>操作</span></div>
+        <ul class="muted">
+          <li><b>双击</b>红色片段 = 救回这段</li>
+          <li><b>单击</b>片段 = 选中并跳过去</li>
+          <li><b>滚轮</b>缩放 · <b>拖动</b>平移 · <b>0</b> 全览</li>
+          <li><b>空格</b> 播放 · <b>⌘Z</b> 撤销</li>
+        </ul>
+      </section>
+    </div>
+  </aside>
+</main>
+
+<!-- ===== 时间线（整宽，剪映式） ===== -->
+<footer class="tl">
+  <div class="tl-tools">
+    <button id="undoBtn" class="tl-ico btn-ico" title="撤销（⌘Z）">↶</button>
+    <span class="tl-sep"></span>
+    <span class="mono muted" id="stLeft">就绪</span>
+    <div class="spacer"></div>
+    <button id="zOut" class="tl-btn" title="缩小">−</button>
+    <button id="zIn" class="tl-btn" title="放大">＋</button>
+    <button id="zFit" class="tl-btn wide" title="全览（0）">全览</button>
+    <span class="zoom-info mono" id="zoomInfo">--</span>
+  </div>
+  <div class="tl-body" id="tlBody">
+    <canvas id="tl"></canvas>
+    <div class="tl-tip" id="tlTip"></div>
+  </div>
+</footer>
+
+<div class="drop-mask" id="dropMask">
+  <div class="drop-inner">
+    <div class="drop-title">松手就导入</div>
+    <div class="muted small">mp4 / mov / mkv / m4v / webm</div>
+  </div>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

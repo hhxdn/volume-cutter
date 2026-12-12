@@ -1,0 +1,15 @@
+{
+  "name": "volume-cutter",
+  "version": "1.0.0",
+  "description": "按音量自动剪掉静音片段的桌面工具",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron . --dev"
+  },
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^33.2.0"
+  }
+}
