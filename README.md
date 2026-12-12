@@ -19,6 +19,26 @@
 - 进程管理：主进程退出会杀掉 Python 子进程，`server.py` 里还有父进程 PID 看门狗，父进程异常消失时自己退出——不会留孤儿进程。
 - 重新打包：`ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/ npx electron-packager@17 . 音量剪辑器 --platform=darwin --overwrite --out=dist --ignore="/node_modules" --icon=build/icon.icns --ignore="/samples" --ignore="/screenshots" --ignore="/dist"`。产物约 330MB（Electron 框架 250MB + 内置 ffmpeg 80MB）。
 
+## 发行包（三个架构版本）
+
+| 包 | 架构 | 大小(tar.xz) | 谁该下 |
+| --- | --- | --- | --- |
+| `音量剪辑器-1.0.0-macos-x64.tar.xz` | 仅 Intel x86_64 | 93 MB | Intel Mac；Apple Silicon 靠 Rosetta 2 也能跑 |
+| `音量剪辑器-1.0.0-macos-arm64.tar.xz` | 仅 Apple Silicon arm64 | 79 MB | M 系列 Mac，原生速度、不装 Rosetta |
+| `音量剪辑器-1.0.0-macos-universal.tar.xz` | x86_64 + arm64 二合一 | 154 MB | 一支包分发两种机器（超 Gitee 100MB 附件上限，拆成 `.part1`/`.part2`） |
+
+- universal 包下载后需先合并：`cat 音量剪辑器-1.0.0-macos-universal.tar.xz.part1 音量剪辑器-1.0.0-macos-universal.tar.xz.part2 > 音量剪辑器-1.0.0-macos-universal.tar.xz`，再解压。
+- 内置 ffmpeg 按架构分发：`bin/ffmpeg` 是 x86_64（87MB 解压前），`bin/ffmpeg-arm64` 是原生 arm64；`ffmpeg_bin.py` 读 `platform.machine()` 决定用哪个，arm64 包只带原生那只，universal 包两只都带。这样 Apple Silicon 上编码不会被 Rosetta 拖慢。
+- 打包命令（`--arch` 换 `x64` / `arm64` / `universal`；universal 必须声明哪些文件是 x64-only，否则拼接会因非 fat 二进制报错）：
+  ```
+  npx electron-packager@17 . 音量剪辑器 --platform=darwin --arch=universal --out=dist-universal \
+    --icon=build/icon.icns --app-bundle-id=com.hhxdn.volumecutter --app-version=1.0.0 \
+    --osx-universal.x64ArchFiles="Contents/Resources/app/bin/**" \
+    --ignore="/node_modules" --ignore="/samples" --ignore="/screenshots" --ignore="/dist" --ignore="/dist-arm64" --ignore="/dist-universal"
+  ```
+- 打完必须 ad-hoc 签名，否则 Apple Silicon 上未签名的 arm64 子进程会被系统直接杀掉：先 `codesign --force --sign - <app>/Contents/Resources/app/bin/ffmpeg-arm64`，再 `codesign --force --deep --sign - <app>`。
+- 压缩用 `tar -cJf`（xz 比 dmg 小 40%，是唯一能塞进 Gitee 100MB 单附件上限的形态）。
+
 ## 图标
 
 - 原始素材：`/Users/mac/Desktop/hhxdn.png`；去白底后的透明版：`build/logo_transparent.png`。
