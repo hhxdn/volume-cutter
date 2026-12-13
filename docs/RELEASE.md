@@ -84,8 +84,11 @@ DRY_RUN=1 TAG=v1.0.0 ./scripts/publish-gitee.sh   # 只打印计划
 
 - 凭据：`printf 'protocol=https\nhost=gitee.com\n\n' | git credential fill` 取 password（即 access_token），脚本不硬编码。
 - 接口：`POST /repos/{owner}/{repo}/releases` 建发行版；`POST .../releases/{id}/attach_files` 传附件（multipart 字段名 `file`）。
-- **硬限制**：单附件 100MB，超了返回 `400 {"message":"验证失败：文件大小已超出限制：100 MB"}`。脚本对 >95MB 的包自动分卷。
+- **硬限制**：单附件 100MB，超了返回 `400 {"message":"验证失败：文件大小已超出限制：100 MB"}`。
+  **实测口径**：这个 100MB 指 100,000,000 字节——97,569,084 和 98,223,736 都能上传成功；161MB 的 universal 必须分卷。
+  脚本 `ATTACH_LIMIT=99500000`：单文件能过就不分卷（x64 98.2MB 走单文件），超过才 `split` 成 `.part1/.part2`；万一被 400 拒绝会自动回落分卷重传。
 - 重复跑幂等：同 tag 会复用已有 release，已存在的附件跳过。
+- **同版本重发**：`REPLACE=1` 先删同名旧附件再上传（否则会被"跳过已存在"挡掉）。分卷包的卷数与卷名变化时要一起处理旧卷。
 - 发布后核对：`GET .../attach_files` 列表大小与本地一致；下载直链实测 HTTP 200。
 
 ## 5. 发布到 GitHub
@@ -97,11 +100,14 @@ DRY_RUN=1 TAG=v1.0.0 ./scripts/publish-gitee.sh   # 只打印计划
 - **网络**：这类机器上 `github.com:443` 常连不通（`Failed to connect after 75s`），但 **SSH 22 通**。
   所以 git 推拉走 `git@github.com:hhxdn/<repo>.git`，HTTP API 走 `api.github.com` / `uploads.github.com`。
   自检：`ssh -T git@github.com` 应打印 `Hi <user>! You've successfully authenticated`。
+  **坑**：`ssh -T` 认证成功也返回**退出码 1**（GitHub 不给 shell），在 `set -o pipefail` 下
+  `ssh ... | grep -q ...` 会被判失败、误报"ssh 不通"。正确写法：`{ ssh ... || true; } | grep -q ...`。
 - 建仓库：`POST /orgs/hhxdn/repos`（body: name/description/private），别建到个人空间。
 - 发布：`POST /repos/{repo}/releases` → `POST uploads.github.com/repos/{repo}/releases/{id}/assets?name=<file>`。
 - **坑**：GitHub 会清洗附件名里的非 ASCII 字符，中文名上传后变成 `-1.0.0-macos-x64.tar.xz`。
   所以统一用英文名 `volume-cutter-<ver>-macos-<arch>.tar.xz`。
 - 校验：上传返回体里的 `digest`（`sha256:...`）与本地哈希直接比对，不用下载整包。
+- **同版本重发**：`REPLACE=1` 先 `DELETE /repos/{repo}/releases/assets/{asset_id}` 删旧资产再上传（注意是 `/releases/assets/` 而不是 `/releases/{id}/assets/`）。
 - GitHub 单附件上限 2GB，universal 154MB 直接传，不需要分卷。
 
 ## 6. 发布前自检清单

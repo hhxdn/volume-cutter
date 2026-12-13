@@ -5,6 +5,7 @@
 #   ./scripts/publish-gitee.sh                 # 默认 tag v1.0.0，自动建/复用 release
 #   TAG=v1.0.1 ./scripts/publish-gitee.sh
 #   DRY_RUN=1 ./scripts/publish-gitee.sh       # 只打印将要做什么
+#   REPLACE=1 ./scripts/publish-gitee.sh       # 同名附件已存在时先删旧再传（同版本重发包用）
 #
 # 前提：
 #   1. 已经 ./scripts/build-macos.sh 生成 release/*.tar.xz；
@@ -23,7 +24,8 @@ TAG="${TAG:-v1.0.0}"
 NAME="音量剪辑器 ${TAG} (macOS x64 / arm64 / universal)"
 REL_DIR="$ROOT/release"
 DRY_RUN="${DRY_RUN:-0}"
-ATTACH_LIMIT=95000000   # 单卷上限，留 5MB 余量给 100MB 硬限
+REPLACE="${REPLACE:-0}"   # =1 时同名附件先删旧再传（同版本重发）
+ATTACH_LIMIT=99500000   # 单文件上限（实测 97.5MB 能过、100MB 硬限）；超过才分卷
 VERSION="${APP_VERSION:-1.0.0}"
 
 log() { printf '\033[36m[publish]\033[0m %s\n' "$*"; }
@@ -37,10 +39,10 @@ PKGS=("$REL_DIR"/*.tar.xz)
 TOKEN="$(printf 'protocol=https\nhost=gitee.com\n\n' | git credential fill 2>/dev/null | sed -n 's/password=//p')"
 [ -n "$TOKEN" ] || die "取不到 gitee token：先在钥匙串里存好 gitee 凭据（或 git push 一次让它记住）"
 
-python3 - "$REPO" "$TAG" "$NAME" "$REL_DIR" "$TOKEN" "$DRY_RUN" "$ATTACH_LIMIT" "$VERSION" <<'PY'
+python3 - "$REPO" "$TAG" "$NAME" "$REL_DIR" "$TOKEN" "$DRY_RUN" "$ATTACH_LIMIT" "$VERSION" "$REPLACE" <<'PY'
 import json, os, subprocess, sys, time, urllib.parse, urllib.request, uuid
 
-repo, tag, name, rel_dir, token, dry_run, limit, version = sys.argv[1:9]
+repo, tag, name, rel_dir, token, dry_run, limit, version, replace = sys.argv[1:10]
 limit = int(limit); dry_run = dry_run == "1"
 BASE = "https://gitee.com/api/v5"
 api = lambda p: f"{BASE}{p}"
@@ -66,8 +68,8 @@ def ensure_release():
         print("查询 release 失败（可能是首次）：", e)
     body = json.dumps({"tag_name": tag, "name": name, "target_commitish": "main",
                        "prerelease": False,
-                       "body": open(os.path.join(rel_dir, "RELEASE_BODY.md"), encoding="utf-8").read()
-                       if os.path.exists(os.path.join(rel_dir, "RELEASE_BODY.md")) else ""}).encode()
+                       "body": open(os.path.join(os.path.dirname(rel_dir), "docs", "RELEASE_BODY.md"), encoding="utf-8").read()
+                       if os.path.exists(os.path.join(os.path.dirname(rel_dir), "docs", "RELEASE_BODY.md")) else ""}).encode()
     r = json.loads(req("POST", f"/repos/{repo}/releases?access_token={tok}", data=body).read())
     print(f"创建 release id={r['id']} tag={tag}")
     return r
@@ -109,12 +111,35 @@ for pkg in sorted(os.listdir(rel_dir)):
             chunks.append((os.path.join(rel_dir, p), f"{pkg}.part{i}"))
     for src, fname in chunks:
         if fname in have:
-            print(f"  跳过已存在附件 {fname}")
-            continue
+            if replace != "1":
+                print(f"  跳过已存在附件 {fname}")
+                continue
+            aid = have[fname]["id"]
+            if dry_run:
+                print(f"  [dry-run] 将删除旧附件 {fname} id={aid}")
+            else:
+                req("DELETE", f"/repos/{repo}/releases/{rel_id}/attach_files/{aid}?access_token={token}")
+                print(f"  已删除旧附件 {fname}，重新上传")
+                del have[fname]
         if dry_run:
             print(f"  [dry-run] 将上传 {fname} ({os.path.getsize(src)} bytes)")
             continue
-        upload(rel_id, src, fname)
+        try:
+            upload(rel_id, src, fname)
+        except Exception as e:
+            # 实测：超 100MB 硬限会 400；此处兜底自动分卷，避免整批失败
+            msg = str(e)
+            if "100 MB" not in msg and "大小" not in msg:
+                raise
+            print(f"  {fname} 被 100MB 硬限拒绝，自动分卷重传")
+            part = src + ".part"
+            subprocess.run(["split", "-b", str(limit), src, part], check=True)
+            for i, p in enumerate(sorted(f for f in os.listdir(rel_dir) if f.startswith(os.path.basename(part))), 1):
+                up_name = f"{fname}.part{i}"
+                if up_name in have:
+                    print(f"  跳过已存在附件 {up_name}")
+                    continue
+                upload(rel_id, os.path.join(rel_dir, p), up_name)
 
 print("附件现状：")
 for n, a in existing_assets(rel_id).items():

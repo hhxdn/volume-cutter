@@ -5,6 +5,7 @@
 #   ./scripts/publish-github.sh              # 推送 main + 建/复用 v1.0.0 release 并上传
 #   TAG=v1.0.1 ./scripts/publish-github.sh
 #   DRY_RUN=1 ./scripts/publish-github.sh
+#   REPLACE=1 ./scripts/publish-github.sh     # 同名资产先删旧再传（同版本重发包用）
 #
 # 为什么走 SSH 而不是 HTTPS：
 #   这类机器上 github.com 的 443 经常连不通（curl 75s 超时），但 ssh 22 通常可用，
@@ -24,6 +25,7 @@ REPO_NAME="${REPO_NAME:-volume-cutter}"
 TAG="${TAG:-v1.0.0}"
 REL_DIR="$ROOT/release"
 DRY_RUN="${DRY_RUN:-0}"
+REPLACE="${REPLACE:-0}"
 VERSION="${APP_VERSION:-1.0.0}"
 
 log() { printf '\033[36m[gh]\033[0m %s\n' "$*"; }
@@ -31,7 +33,9 @@ warn() { printf '\033[33m[warn]\033[0m %s\n' "$*"; }
 die() { printf '\033[31m[error]\033[0m %s\n' "$*" >&2; exit 1; }
 
 log "检查 ssh 认证"
-ssh -o BatchMode=yes -o ConnectTimeout=10 -T git@github.com 2>&1 | grep -q "successfully authenticated" \
+# 注意：ssh -T 认证成功也返回退出码 1（GitHub 不提供 shell），set -o pipefail 会让整条管道判失败，
+# 所以这里必须 || true 再交给 grep 判断，否则会误报"ssh 不通"。
+{ ssh -o BatchMode=yes -o ConnectTimeout=10 -T git@github.com 2>&1 || true; } | grep -q "successfully authenticated" \
   || die "ssh 到 github 不通：确认已把公钥加到 GitHub（settings/keys）"
 
 # 1) 远端 + 推送
@@ -50,10 +54,10 @@ fi
 TOKEN="$(printf 'protocol=https\nhost=github.com\n\n' | git credential fill 2>/dev/null | sed -n 's/password=//p')"
 [ -n "$TOKEN" ] || die "取不到 github token（钥匙串里要有 github.com 的凭据）"
 
-python3 - "$ORG" "$REPO_NAME" "$TAG" "$REL_DIR" "$TOKEN" "$DRY_RUN" "$VERSION" <<'PY'
+python3 - "$ORG" "$REPO_NAME" "$TAG" "$REL_DIR" "$TOKEN" "$DRY_RUN" "$VERSION" "$REPLACE" <<'PY'
 import hashlib, json, os, subprocess, sys, time, urllib.request
 
-org, repo_name, tag, rel_dir, token, dry_run, version = sys.argv[1:8]
+org, repo_name, tag, rel_dir, token, dry_run, version, replace = sys.argv[1:9]
 dry_run = dry_run == "1"
 API = "https://api.github.com"
 UP = "https://uploads.github.com"
@@ -77,7 +81,7 @@ for x in jget(f"{API}/repos/{repo}/releases?per_page=30"):
         print(f"复用 release id={rel['id']}")
         break
 if rel is None:
-    body_path = os.path.join(rel_dir, "RELEASE_BODY.md")
+    body_path = os.path.join(os.path.dirname(rel_dir), "docs", "RELEASE_BODY.md")
     body = open(body_path, encoding="utf-8").read() if os.path.exists(body_path) else ""
     data = json.dumps({"tag_name": tag, "target_commitish": "main",
                        "name": f"音量剪辑器 {tag} (macOS x64 / arm64 / universal)",
@@ -98,8 +102,16 @@ for pkg in pkgs:
     arch = pkg.split("-macos-")[-1].replace(".tar.xz", "") if "-macos-" in pkg else "x64"
     fname = f"volume-cutter-{version}-macos-{arch}.tar.xz"
     if fname in have:
-        print(f"跳过已存在附件 {fname}")
-        continue
+        if replace != "1":
+            print(f"跳过已存在附件 {fname}")
+            continue
+        aid = have[fname]["id"]
+        if dry_run:
+            print(f"[dry-run] 将删除旧资产 {fname} id={aid}")
+        else:
+            call("DELETE", f"{API}/repos/{repo}/releases/assets/{aid}")
+            print(f"  已删除旧资产 {fname}，重新上传")
+            del have[fname]
     src = os.path.join(rel_dir, pkg)
     sha = hashlib.sha256(open(src, "rb").read()).hexdigest()
     if dry_run:
@@ -107,9 +119,18 @@ for pkg in pkgs:
         continue
     t0 = time.time()
     url = f"{UP}/repos/{repo}/releases/{rel_id}/assets?name={fname}"
-    res = json.loads(call("POST", url, data=open(src, "rb").read(),
-                          headers={"Content-Type": "application/octet-stream"},
-                          timeout=1800).read())
+    # 大文件在 uploads.github.com 上偶发 408 超时（实测 98MB 那次），重试 3 次并把超时放到 2400s
+    res = None
+    for attempt in range(1, 4):
+        try:
+            res = json.loads(call("POST", url, data=open(src, "rb").read(),
+                                  headers={"Content-Type": "application/octet-stream"},
+                                  timeout=2400).read())
+            break
+        except Exception as e:
+            print(f"  第 {attempt} 次上传失败：{e}")
+            if attempt == 3:
+                raise
     digest = (res.get("digest") or "").replace("sha256:", "")
     ok = digest == sha
     print(f"  上传 {fname} {res['size']} bytes {time.time()-t0:.0f}s "
