@@ -32,6 +32,7 @@
 | 现象 | 根因 | 处置 |
 | --- | --- | --- |
 | 预览没声音 | `<video muted>` 被设成 true，或没设 volume | 断言 `muted:false volume:1 readyState:4`；`playWithHint` 里统一处理 |
+| **竖屏视频预览只露出上半截、下半截被切掉**（横屏视频却正常） | `#video` 用 `height:100%` 撑在 grid 容器里，百分比高度对着"行高未定"的网格区域解析不成立，退回按自身宽高比撑开：720×1280 的视频元素被撑成 888×1578（应为 888×449），超出 `.viewer` 的部分被 `overflow:hidden` 裁掉，画面上只剩顶部约 1/3。横屏 16:9 恰好算出来的高度≈容器高度，所以"看起来没问题"，导致这个 bug 只在竖屏/方形素材上暴露 | 预览视频改绝对定位框死：`.viewer{position:relative;overflow:hidden;padding:0}` + `#video{position:absolute;inset:14px 20px;width:calc(100% - 40px);height:calc(100% - 28px);object-fit:contain}`。验收：竖屏 720×1280 截图应为 253×449 居中窄条 + 左右黑边，`getBoundingClientRect()` 高度必须等于 `.viewer` 内容高度而不是视频自身比例算出的值 |
 | 点片段不跳转 | 只改了 playhead 没 seek | `video.currentTime = seg.start`，再重绘 playhead 与状态带 |
 | 空格播放/暂停失效 | 焦点在输入框里 | keydown 里判断 `e.target.tagName`，输入框内不劫持空格 |
 | 没有音轨的视频卡在"分析中" | ffmpeg 抽音频失败但异常被吞 | analyzer 抛 `RuntimeError("没有音轨")`，界面显示提示并禁用导出 |
